@@ -386,6 +386,8 @@ export default function Home() {
         setView(Views.WORK_WEEK);
       } else if (key === 'd') {
         setView(Views.DAY);
+      } else if (key === 't') {
+        setDate(new Date());
       }
     }
 
