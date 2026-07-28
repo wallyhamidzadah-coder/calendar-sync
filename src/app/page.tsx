@@ -26,6 +26,21 @@ const EVENT_PURPLE = '#8b5cf6';
 const EVENT_GOOGLE_BLUE = '#4f78b8';
 const EVENT_OUTLOOK_GREEN = '#0e7c3f';
 const COLOR_SWATCHES = ['#8b5cf6', '#1a73e8', '#0e7c3f', '#dc2626', '#f97316', '#eab308'] as const;
+const RECURRENCE_OPTIONS = [
+  { value: 'none', label: 'Does not repeat' },
+  { value: 'daily', label: 'Daily' },
+  { value: 'weekdays', label: 'Every weekday (Mon–Fri)' },
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'yearly', label: 'Yearly' },
+] as const;
+const RRULE_BY_RECURRENCE: Record<string, string> = {
+  daily: 'RRULE:FREQ=DAILY',
+  weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR',
+  weekly: 'RRULE:FREQ=WEEKLY',
+  monthly: 'RRULE:FREQ=MONTHLY',
+  yearly: 'RRULE:FREQ=YEARLY',
+};
 const MY_EMAIL = 'wally.hamidzadah.2027@marshall.usc.edu';
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const NOTIFY_MINUTES_BEFORE = 10;
@@ -147,7 +162,10 @@ export default function Home() {
     end: '',
     location: '',
   });
-  const [createCustomColor, setCreateCustomColor] = useState<string | null>(null);
+  const [formCustomColor, setFormCustomColor] = useState<string | null>(null);
+  const [formRecurrence, setFormRecurrence] = useState<
+    'none' | 'daily' | 'weekly' | 'weekdays' | 'monthly' | 'yearly'
+  >('none');
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showOutlook, setShowOutlook] = useState(true);
@@ -418,6 +436,7 @@ export default function Home() {
       end: toLocalInputValue(event.end),
       location: event.location || '',
     });
+    setFormCustomColor(event.customColor || null);
     setEditing(true);
   }
 
@@ -431,7 +450,8 @@ export default function Home() {
       location: '',
     });
     setSelectedEvent(null);
-    setCreateCustomColor(null);
+    setFormCustomColor(null);
+    setFormRecurrence('none');
     setCreating(true);
   }
 
@@ -444,7 +464,9 @@ export default function Home() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ...formData,
-            customColor: createCustomColor || undefined,
+            customColor: formCustomColor || undefined,
+            recurrenceRule: RRULE_BY_RECURRENCE[formRecurrence] || undefined,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
         });
         const data = await res.json();
@@ -456,7 +478,7 @@ export default function Home() {
           body: JSON.stringify({
             id: selectedEvent.id,
             ...formData,
-            customColor: selectedEvent.customColor || undefined,
+            customColor: formCustomColor || undefined,
           }),
         });
         const data = await res.json();
@@ -906,15 +928,33 @@ export default function Home() {
                 />
                 {creating && (
                   <>
+                    <label style={labelStyle}>Repeat</label>
+                    <select
+                      style={inputStyle}
+                      value={formRecurrence}
+                      onChange={(e) =>
+                        setFormRecurrence(e.target.value as typeof formRecurrence)
+                      }
+                    >
+                      {RECURRENCE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </>
+                )}
+                {(creating || editing) && (
+                  <>
                     <label style={labelStyle}>Color (optional)</label>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
                       <button
                         type="button"
-                        onClick={() => setCreateCustomColor(null)}
+                        onClick={() => setFormCustomColor(null)}
                         style={{
                           padding: '4px 10px',
-                          background: createCustomColor ? '#2a2a2a' : '#1f2937',
-                          border: createCustomColor ? '1px solid #3a3a3a' : '1px solid #60a5fa',
+                          background: formCustomColor ? '#2a2a2a' : '#1f2937',
+                          border: formCustomColor ? '1px solid #3a3a3a' : '1px solid #60a5fa',
                           color: '#d1d5db',
                           borderRadius: 12,
                           fontSize: 11,
@@ -925,12 +965,12 @@ export default function Home() {
                         Auto
                       </button>
                       {COLOR_SWATCHES.map((color) => {
-                        const selected = createCustomColor === color;
+                        const selected = formCustomColor === color;
                         return (
                           <button
                             key={color}
                             type="button"
-                            onClick={() => setCreateCustomColor(color)}
+                            onClick={() => setFormCustomColor(color)}
                             title={color}
                             aria-label={'Pick color ' + color}
                             style={{

@@ -40,7 +40,7 @@ export async function POST(req: Request) {
   }
 
   const body = await req.json();
-  const { summary, start, end, location, customColor } = body;
+  const { summary, start, end, location, customColor, recurrenceRule, timeZone } = body;
 
   if (!summary || !start || !end) {
     return NextResponse.json(
@@ -62,8 +62,18 @@ export async function POST(req: Request) {
       body: JSON.stringify({
         summary,
         location: location || undefined,
-        start: { dateTime: new Date(start).toISOString() },
-        end: { dateTime: new Date(end).toISOString() },
+        start: {
+          dateTime: new Date(start).toISOString(),
+          timeZone: typeof timeZone === 'string' && timeZone ? timeZone : undefined,
+        },
+        end: {
+          dateTime: new Date(end).toISOString(),
+          timeZone: typeof timeZone === 'string' && timeZone ? timeZone : undefined,
+        },
+        recurrence:
+          typeof recurrenceRule === 'string' && recurrenceRule.trim().length > 0
+            ? [recurrenceRule.trim()]
+            : undefined,
         extendedProperties:
           typeof customColor === 'string' && customColor.trim().length > 0
             ? {
