@@ -125,7 +125,7 @@
  * dominate the click target and swallow attempts to move the event.
  */
 .rbc-time-slot {
-  min-height: 32px;
+  min-height: 16px;
 }
 
 .rbc-label {

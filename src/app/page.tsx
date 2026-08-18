@@ -33,6 +33,7 @@ const RECURRENCE_OPTIONS = [
   { value: 'weekly', label: 'Weekly' },
   { value: 'monthly', label: 'Monthly' },
   { value: 'yearly', label: 'Yearly' },
+  { value: 'custom', label: 'Custom...' },
 ] as const;
 const RRULE_BY_RECURRENCE: Record<string, string> = {
   daily: 'RRULE:FREQ=DAILY',
@@ -41,6 +42,21 @@ const RRULE_BY_RECURRENCE: Record<string, string> = {
   monthly: 'RRULE:FREQ=MONTHLY',
   yearly: 'RRULE:FREQ=YEARLY',
 };
+const CUSTOM_RECURRENCE_UNITS = [
+  { value: 'day', label: 'day' },
+  { value: 'week', label: 'week' },
+  { value: 'month', label: 'month' },
+  { value: 'year', label: 'year' },
+] as const;
+const WEEKDAY_OPTIONS = [
+  { code: 'SU', label: 'S' },
+  { code: 'MO', label: 'M' },
+  { code: 'TU', label: 'T' },
+  { code: 'WE', label: 'W' },
+  { code: 'TH', label: 'T' },
+  { code: 'FR', label: 'F' },
+  { code: 'SA', label: 'S' },
+] as const;
 const MY_EMAIL = 'wally.hamidzadah.2027@marshall.usc.edu';
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 const NOTIFY_MINUTES_BEFORE = 10;
@@ -76,10 +92,13 @@ type CalendarEvent = {
   attendees?: string[] | null;
   hasOtherAttendees?: boolean;
   customColor?: string | null;
+  hangoutLink?: string | null;
   source: 'Outlook' | 'Google';
 };
 
 function hasMeetingLink(event: CalendarEvent): string | null {
+  if (event.hangoutLink) return event.hangoutLink;
+
   const text = `${event.location ?? ''}\n${event.description ?? ''}`.trim();
   if (!text) return null;
 
@@ -164,8 +183,14 @@ export default function Home() {
   });
   const [formCustomColor, setFormCustomColor] = useState<string | null>(null);
   const [formRecurrence, setFormRecurrence] = useState<
-    'none' | 'daily' | 'weekly' | 'weekdays' | 'monthly' | 'yearly'
+    'none' | 'daily' | 'weekly' | 'weekdays' | 'monthly' | 'yearly' | 'custom'
   >('none');
+  const [customInterval, setCustomInterval] = useState(1);
+  const [customUnit, setCustomUnit] = useState<'day' | 'week' | 'month' | 'year'>('week');
+  const [customByDay, setCustomByDay] = useState<string[]>([]);
+  const [customEndType, setCustomEndType] = useState<'never' | 'date' | 'count'>('never');
+  const [customEndDate, setCustomEndDate] = useState('');
+  const [customEndCount, setCustomEndCount] = useState(13);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showOutlook, setShowOutlook] = useState(true);
@@ -286,6 +311,7 @@ export default function Home() {
                     hasOtherAttendees:
                       typeof e.hasOtherAttendees === 'boolean' ? e.hasOtherAttendees : undefined,
                     customColor: typeof e.customColor === 'string' ? e.customColor : null,
+                    hangoutLink: typeof e.hangoutLink === 'string' ? e.hangoutLink : null,
                     source: 'Google' as const,
                   };
                 })
@@ -452,7 +478,39 @@ export default function Home() {
     setSelectedEvent(null);
     setFormCustomColor(null);
     setFormRecurrence('none');
+    setCustomInterval(1);
+    setCustomUnit('week');
+    setCustomByDay([WEEKDAY_OPTIONS[start.getDay()].code]);
+    setCustomEndType('never');
+    setCustomEndDate('');
+    setCustomEndCount(13);
     setCreating(true);
+  }
+
+  function buildCustomRRule(): string {
+    const freqByUnit: Record<typeof customUnit, string> = {
+      day: 'DAILY',
+      week: 'WEEKLY',
+      month: 'MONTHLY',
+      year: 'YEARLY',
+    };
+    const parts = [`FREQ=${freqByUnit[customUnit]}`];
+    if (customInterval > 1) parts.push(`INTERVAL=${customInterval}`);
+    if (customUnit === 'week' && customByDay.length > 0) {
+      parts.push(`BYDAY=${customByDay.join(',')}`);
+    }
+    if (customEndType === 'date' && customEndDate) {
+      parts.push(`UNTIL=${customEndDate.replace(/-/g, '')}T235959Z`);
+    } else if (customEndType === 'count' && customEndCount > 0) {
+      parts.push(`COUNT=${customEndCount}`);
+    }
+    return `RRULE:${parts.join(';')}`;
+  }
+
+  function toggleCustomByDay(code: string) {
+    setCustomByDay((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
   }
 
   async function handleSave() {
@@ -465,7 +523,10 @@ export default function Home() {
           body: JSON.stringify({
             ...formData,
             customColor: formCustomColor || undefined,
-            recurrenceRule: RRULE_BY_RECURRENCE[formRecurrence] || undefined,
+            recurrenceRule:
+              formRecurrence === 'custom'
+                ? buildCustomRRule()
+                : RRULE_BY_RECURRENCE[formRecurrence] || undefined,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
         });
@@ -815,6 +876,8 @@ export default function Home() {
         <DragAndDropCalendar
           localizer={localizer}
               scrollToTime={new Date(1970, 0, 1, 6, 0, 0)}
+          step={15}
+          timeslots={4}
           events={filteredEvents}
           startAccessor="start"
           endAccessor="end"
@@ -942,6 +1005,152 @@ export default function Home() {
                         </option>
                       ))}
                     </select>
+                    {formRecurrence === 'custom' && (
+                      <div
+                        style={{
+                          marginBottom: 12,
+                          padding: 10,
+                          background: '#1a2230',
+                          border: '1px solid #2f3a4d',
+                          borderRadius: 8,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            marginBottom: customUnit === 'week' ? 10 : 0,
+                          }}
+                        >
+                          <span style={{ fontSize: 13, color: '#d1d5db' }}>Repeat every</span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={customInterval}
+                            onChange={(e) =>
+                              setCustomInterval(Math.max(1, parseInt(e.target.value, 10) || 1))
+                            }
+                            style={{ ...inputStyle, width: 56, marginBottom: 0 }}
+                          />
+                          <select
+                            value={customUnit}
+                            onChange={(e) => setCustomUnit(e.target.value as typeof customUnit)}
+                            style={{ ...inputStyle, width: 'auto', marginBottom: 0, flex: 1 }}
+                          >
+                            {CUSTOM_RECURRENCE_UNITS.map((u) => (
+                              <option key={u.value} value={u.value}>
+                                {u.label}
+                                {customInterval > 1 ? 's' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {customUnit === 'week' && (
+                          <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
+                            {WEEKDAY_OPTIONS.map((d) => {
+                              const selected = customByDay.includes(d.code);
+                              return (
+                                <button
+                                  key={d.code}
+                                  type="button"
+                                  onClick={() => toggleCustomByDay(d.code)}
+                                  title={d.code}
+                                  style={{
+                                    width: 26,
+                                    height: 26,
+                                    borderRadius: '50%',
+                                    border: selected ? '1px solid #60a5fa' : '1px solid #3a3a3a',
+                                    background: selected ? '#60a5fa' : '#2a2a2a',
+                                    color: selected ? '#0b1220' : '#d1d5db',
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    padding: 0,
+                                  }}
+                                >
+                                  {d.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div style={{ fontSize: 13, color: '#d1d5db', marginBottom: 6 }}>Ends</div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 13,
+                              color: '#d1d5db',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              checked={customEndType === 'never'}
+                              onChange={() => setCustomEndType('never')}
+                            />
+                            Never
+                          </label>
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 13,
+                              color: '#d1d5db',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              checked={customEndType === 'date'}
+                              onChange={() => setCustomEndType('date')}
+                            />
+                            On
+                            <input
+                              type="date"
+                              value={customEndDate}
+                              onChange={(e) => {
+                                setCustomEndDate(e.target.value);
+                                setCustomEndType('date');
+                              }}
+                              style={{ ...inputStyle, width: 150, marginBottom: 0 }}
+                            />
+                          </label>
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 13,
+                              color: '#d1d5db',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="radio"
+                              checked={customEndType === 'count'}
+                              onChange={() => setCustomEndType('count')}
+                            />
+                            After
+                            <input
+                              type="number"
+                              min={1}
+                              value={customEndCount}
+                              onChange={(e) => {
+                                setCustomEndCount(Math.max(1, parseInt(e.target.value, 10) || 1));
+                                setCustomEndType('count');
+                              }}
+                              style={{ ...inputStyle, width: 56, marginBottom: 0 }}
+                            />
+                            occurrences
+                          </label>
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
                 {(creating || editing) && (
@@ -1024,6 +1233,36 @@ export default function Home() {
                     <div style={{ fontSize: 14, color: '#aaa', marginBottom: 12 }}>
                       {selectedEvent.location}
                     </div>
+                  )}
+                  {selectedEvent.attendees && selectedEvent.attendees.length > 0 && (
+                    <div style={{ fontSize: 14, color: '#aaa', marginBottom: 12 }}>
+                      <div style={{ fontSize: 12, color: '#666', marginBottom: 4 }}>
+                        Attendees ({selectedEvent.attendees.length})
+                      </div>
+                      {selectedEvent.attendees.map((email) => (
+                        <div key={email}>
+                          {email}
+                          {email.toLowerCase() === MY_EMAIL.toLowerCase() ? ' (you)' : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {selectedEventMeetingLink && (
+                    <a
+                      href={selectedEventMeetingLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{
+                        display: 'block',
+                        fontSize: 13,
+                        color: '#6ea8fe',
+                        marginBottom: 12,
+                        wordBreak: 'break-all',
+                        textDecoration: 'underline',
+                      }}
+                    >
+                      {selectedEventMeetingLink}
+                    </a>
                   )}
                   {selectedEvent.source === 'Outlook' && (
                     <div style={{ fontSize: 12, color: '#666', marginBottom: 12 }}>

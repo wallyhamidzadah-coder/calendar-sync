@@ -88,6 +88,7 @@ export async function GET() {
       description: e.description || null,
       attendees,
       hasOtherAttendees,
+      hangoutLink: e.hangoutLink || null,
       customColor:
         typeof e?.extendedProperties?.private?.customColor === 'string'
           ? e.extendedProperties.private.customColor
