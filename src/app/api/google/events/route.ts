@@ -36,39 +36,45 @@ export async function GET() {
     fs.writeFileSync(tokenPath, JSON.stringify(tokens, null, 2));
   }
 
-  const now = new Date();
   const past = new Date();
   past.setDate(past.getDate() - 30);
   const future = new Date();
   future.setDate(future.getDate() + 90);
 
-  const params = new URLSearchParams({
+  const items: any[] = [];
+  let pageToken: string | undefined;
 
-    timeMin: past.toISOString(),
-    timeMax: future.toISOString(),
-    singleEvents: 'true',
-    orderBy: 'startTime',
-    maxResults: '250',
-  });
+  do {
+    const params = new URLSearchParams({
+      timeMin: past.toISOString(),
+      timeMax: future.toISOString(),
+      singleEvents: 'true',
+      orderBy: 'startTime',
+      maxResults: '250',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
 
-  const calRes = await fetch(
-    `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
-    {
-      headers: { Authorization: `Bearer ${tokens.access_token}` },
-    }
-  );
-
-  if (!calRes.ok) {
-    const errText = await calRes.text();
-    return NextResponse.json(
-      { error: 'Failed to fetch Google Calendar events', detail: errText },
-      { status: 500 }
+    const calRes = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${tokens.access_token}` },
+      }
     );
-  }
 
-  const data = await calRes.json();
+    if (!calRes.ok) {
+      const errText = await calRes.text();
+      return NextResponse.json(
+        { error: 'Failed to fetch Google Calendar events', detail: errText },
+        { status: 500 }
+      );
+    }
 
-  const events = (data.items || []).map((e: any) => {
+    const data = await calRes.json();
+    items.push(...(data.items || []));
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+
+  const events = items.map((e: any) => {
     const attendees = Array.isArray(e.attendees)
       ? e.attendees
           .map((a: any) => (a?.email ? String(a.email).trim().toLowerCase() : null))
