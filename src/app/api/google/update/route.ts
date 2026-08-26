@@ -46,15 +46,6 @@ function truncateRRule(rruleLine: string, until: Date): string {
   return `RRULE:${parts.join(';')}`;
 }
 
-// Strips UNTIL/COUNT so a continued series doesn't inherit the old series' end.
-function stripRRuleEnd(rruleLine: string): string {
-  const parts = rruleLine
-    .replace(/^RRULE:/, '')
-    .split(';')
-    .filter((p) => !p.startsWith('UNTIL=') && !p.startsWith('COUNT='));
-  return `RRULE:${parts.join(';')}`;
-}
-
 async function fetchEvent(accessToken: string, id: string) {
   const res = await fetch(
     `https://www.googleapis.com/calendar/v3/calendars/primary/events/${id}`,
@@ -65,6 +56,67 @@ async function fetchEvent(accessToken: string, id: string) {
     throw new Error(errText);
   }
   return res.json();
+}
+
+// All materialized occurrences of a recurring event, per Google (respects the
+// series' own COUNT/UNTIL/exceptions) — used to figure out how many
+// occurrences remain when splitting off a continuation series.
+async function fetchInstances(accessToken: string, seriesId: string) {
+  const items: any[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const params = new URLSearchParams({ maxResults: '2500' });
+    if (pageToken) params.set('pageToken', pageToken);
+    const res = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/primary/events/${seriesId}/instances?${params.toString()}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(errText);
+    }
+    const data = await res.json();
+    items.push(...(data.items || []));
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+
+  return items;
+}
+
+// Builds the continuation series' RRULE so it keeps the original series'
+// bound instead of silently becoming unbounded. An UNTIL-bounded series
+// keeps the same absolute UNTIL (it still applies from the new start date).
+// A COUNT-bounded series gets a recomputed COUNT reflecting how many
+// occurrences are actually left from the split point onward, using Google's
+// own materialized instance list rather than reimplementing RRULE math.
+async function buildContinuationRRule(
+  accessToken: string,
+  seriesId: string,
+  rruleLine: string,
+  originalStart: string
+): Promise<string> {
+  const body = rruleLine.replace(/^RRULE:/, '');
+  if (/(^|;)UNTIL=/.test(body)) {
+    return rruleLine;
+  }
+
+  const countMatch = body.match(/(^|;)COUNT=(\d+)/);
+  if (!countMatch) {
+    return rruleLine;
+  }
+
+  const instances = await fetchInstances(accessToken, seriesId);
+  const splitTime = new Date(originalStart).getTime();
+  const index = instances.findIndex((inst: any) => {
+    const instStart = inst.start?.dateTime || inst.start?.date;
+    return instStart && new Date(instStart).getTime() === splitTime;
+  });
+
+  const remaining = index >= 0 ? instances.length - index : 1;
+  const parts = body.split(';').filter((p) => !p.startsWith('COUNT='));
+  parts.push(`COUNT=${Math.max(remaining, 1)}`);
+  return `RRULE:${parts.join(';')}`;
 }
 
 async function updateAllInSeries(params: {
@@ -147,6 +199,15 @@ async function updateFollowingInSeries(params: {
     return NextResponse.json({ error: 'Series has no recurrence rule' }, { status: 400 });
   }
 
+  // Figure out the continuation's bound before truncating the master, since
+  // truncating changes what /instances would report afterward.
+  const continuationRRule = await buildContinuationRRule(
+    accessToken,
+    seriesId,
+    rruleLine,
+    originalStart
+  );
+
   // End the original series the instant before this occurrence.
   const splitPoint = new Date(new Date(originalStart).getTime() - 1000);
   const truncatedRRule = truncateRRule(rruleLine, splitPoint);
@@ -171,7 +232,7 @@ async function updateFollowingInSeries(params: {
     );
   }
 
-  const newRecurrence = [stripRRuleEnd(rruleLine)];
+  const newRecurrence = [continuationRRule];
 
   const createRes = await fetch(
     'https://www.googleapis.com/calendar/v3/calendars/primary/events',
