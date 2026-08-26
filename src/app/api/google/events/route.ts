@@ -95,6 +95,7 @@ export async function GET() {
       attendees,
       hasOtherAttendees,
       hangoutLink: e.hangoutLink || null,
+      recurringEventId: e.recurringEventId || null,
       customColor:
         typeof e?.extendedProperties?.private?.customColor === 'string'
           ? e.extendedProperties.private.customColor

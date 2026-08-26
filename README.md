@@ -11,6 +11,8 @@ A local web app that merges Outlook (USC Microsoft 365) and Google Calendar into
 - Create/edit/delete Google events, custom event colors (editable on both create and edit): working
 - Recurring Google events (daily/weekdays/weekly/monthly/yearly, or custom interval/weekdays/end
   condition) on create: working
+- Editing/deleting a recurring event prompts for scope (this event / this and following / all
+  events in the series), matching Google Calendar's own semantics: working
 - Meeting-link detection (Zoom/Teams/Meet, Google Meet via hangoutLink), attendee list display,
   search, keyboard shortcuts (m/w/d): working
 - Browser notifications with app-generated chime, background sync every 10 min: working

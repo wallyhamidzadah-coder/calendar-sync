@@ -103,6 +103,7 @@ type CalendarEvent = {
   hasOtherAttendees?: boolean;
   customColor?: string | null;
   hangoutLink?: string | null;
+  recurringEventId?: string | null;
   source: 'Outlook' | 'Google';
 };
 
@@ -201,6 +202,12 @@ export default function Home() {
   const [customEndType, setCustomEndType] = useState<'never' | 'date' | 'count'>('never');
   const [customEndDate, setCustomEndDate] = useState('');
   const [customEndCount, setCustomEndCount] = useState(13);
+  const [recurrenceAction, setRecurrenceAction] = useState<
+    { type: 'edit' | 'delete'; event: CalendarEvent } | null
+  >(null);
+  const [editScope, setEditScope] = useState<'single' | 'following' | 'all'>('single');
+  const [editSeriesId, setEditSeriesId] = useState<string | null>(null);
+  const [editOriginalStart, setEditOriginalStart] = useState<Date | null>(null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showOutlook, setShowOutlook] = useState(true);
@@ -322,6 +329,8 @@ export default function Home() {
                       typeof e.hasOtherAttendees === 'boolean' ? e.hasOtherAttendees : undefined,
                     customColor: typeof e.customColor === 'string' ? e.customColor : null,
                     hangoutLink: typeof e.hangoutLink === 'string' ? e.hangoutLink : null,
+                    recurringEventId:
+                      typeof e.recurringEventId === 'string' ? e.recurringEventId : null,
                     source: 'Google' as const,
                   };
                 })
@@ -476,6 +485,39 @@ export default function Home() {
     setEditing(true);
   }
 
+  function startEdit(event: CalendarEvent) {
+    if (event.recurringEventId) {
+      setRecurrenceAction({ type: 'edit', event });
+      return;
+    }
+    setEditScope('single');
+    setEditSeriesId(null);
+    setEditOriginalStart(null);
+    openEditForm(event);
+  }
+
+  function startDelete(event: CalendarEvent) {
+    if (event.recurringEventId) {
+      setRecurrenceAction({ type: 'delete', event });
+      return;
+    }
+    void handleDelete(event);
+  }
+
+  function chooseScope(scope: 'single' | 'following' | 'all') {
+    if (!recurrenceAction) return;
+    const { type, event } = recurrenceAction;
+    setEditScope(scope);
+    setEditSeriesId(event.recurringEventId || null);
+    setEditOriginalStart(event.start);
+    setRecurrenceAction(null);
+    if (type === 'edit') {
+      openEditForm(event);
+    } else {
+      void handleDelete(event, scope, event.recurringEventId || null, event.start);
+    }
+  }
+
   function openCreateForm(slotStart?: Date, slotEnd?: Date) {
     const start = slotStart || new Date();
     const end = slotEnd || new Date(start.getTime() + 30 * 60000);
@@ -494,6 +536,9 @@ export default function Home() {
     setCustomEndType('never');
     setCustomEndDate('');
     setCustomEndCount(13);
+    setEditScope('single');
+    setEditSeriesId(null);
+    setEditOriginalStart(null);
     setCreating(true);
   }
 
@@ -550,6 +595,12 @@ export default function Home() {
             id: selectedEvent.id,
             ...formData,
             customColor: formCustomColor || undefined,
+            scope: editScope !== 'single' ? editScope : undefined,
+            seriesId: editScope !== 'single' ? editSeriesId || undefined : undefined,
+            originalStart:
+              editScope === 'following' && editOriginalStart
+                ? editOriginalStart.toISOString()
+                : undefined,
           }),
         });
         const data = await res.json();
@@ -558,6 +609,9 @@ export default function Home() {
       setCreating(false);
       setEditing(false);
       setSelectedEvent(null);
+      setEditScope('single');
+      setEditSeriesId(null);
+      setEditOriginalStart(null);
       loadEvents();
     } catch (err: any) {
       setError(err.message);
@@ -566,11 +620,25 @@ export default function Home() {
     }
   }
 
-  async function handleDelete() {
-    if (!selectedEvent?.id) return;
+  async function handleDelete(
+    target?: CalendarEvent,
+    scope: 'single' | 'following' | 'all' = 'single',
+    seriesId?: string | null,
+    originalStart?: Date | null
+  ) {
+    const event = target || selectedEvent;
+    if (!event?.id) return;
     setSaving(true);
     try {
-      const res = await fetch(`/api/google/delete?id=${selectedEvent.id}`, {
+      const params = new URLSearchParams({ id: event.id });
+      if (scope !== 'single' && seriesId) {
+        params.set('scope', scope);
+        params.set('seriesId', seriesId);
+        if (scope === 'following' && originalStart) {
+          params.set('originalStart', originalStart.toISOString());
+        }
+      }
+      const res = await fetch(`/api/google/delete?${params.toString()}`, {
         method: 'DELETE',
       });
       const data = await res.json();
@@ -654,6 +722,10 @@ export default function Home() {
       setSelectedEvent(null);
       setEditing(false);
       setCreating(false);
+      setRecurrenceAction(null);
+      setEditScope('single');
+      setEditSeriesId(null);
+      setEditOriginalStart(null);
       setModalClosing(false);
     }, 180);
   }
@@ -968,11 +1040,52 @@ export default function Home() {
               transition: 'transform 180ms ease, opacity 180ms ease',
             }}
           >
-            {creating || editing ? (
+            {recurrenceAction ? (
               <>
-                <h2 style={{ fontSize: 16, marginBottom: 16 }}>
+                <h2 style={{ fontSize: 16, marginBottom: 8 }}>
+                  {recurrenceAction.type === 'edit' ? 'Edit recurring event' : 'Delete recurring event'}
+                </h2>
+                <div style={{ fontSize: 13, color: '#9aa4b2', marginBottom: 16 }}>
+                  &ldquo;{recurrenceAction.event.title}&rdquo; is part of a recurring series. What
+                  would you like to {recurrenceAction.type === 'edit' ? 'edit' : 'delete'}?
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
+                  <button
+                    style={{ ...buttonSecondary, width: '100%', marginRight: 0 }}
+                    onClick={() => chooseScope('single')}
+                    disabled={saving}
+                  >
+                    This event
+                  </button>
+                  <button
+                    style={{ ...buttonSecondary, width: '100%', marginRight: 0 }}
+                    onClick={() => chooseScope('following')}
+                    disabled={saving}
+                  >
+                    This and following events
+                  </button>
+                  <button
+                    style={{ ...buttonSecondary, width: '100%', marginRight: 0 }}
+                    onClick={() => chooseScope('all')}
+                    disabled={saving}
+                  >
+                    All events in the series
+                  </button>
+                </div>
+                <button style={buttonSecondary} onClick={() => setRecurrenceAction(null)} disabled={saving}>
+                  Cancel
+                </button>
+              </>
+            ) : creating || editing ? (
+              <>
+                <h2 style={{ fontSize: 16, marginBottom: editing && editScope !== 'single' ? 2 : 16 }}>
                   {creating ? 'New Google Event' : 'Edit Google Event'}
                 </h2>
+                {editing && editScope !== 'single' && (
+                  <div style={{ fontSize: 12, color: '#9aa4b2', marginBottom: 14 }}>
+                    Editing: {editScope === 'following' ? 'this and following events' : 'all events in the series'}
+                  </div>
+                )}
                 <label style={labelStyle}>Title</label>
                 <input
                   style={inputStyle}
@@ -1290,10 +1403,14 @@ export default function Home() {
                     )}
                     {selectedEvent.source === 'Google' && (
                       <>
-                        <button style={buttonPrimary} onClick={() => openEditForm(selectedEvent)}>
+                        <button style={buttonPrimary} onClick={() => startEdit(selectedEvent)}>
                           Edit
                         </button>
-                        <button style={buttonDanger} onClick={handleDelete} disabled={saving}>
+                        <button
+                          style={buttonDanger}
+                          onClick={() => startDelete(selectedEvent)}
+                          disabled={saving}
+                        >
                           {saving ? 'Deleting...' : 'Delete'}
                         </button>
                       </>
