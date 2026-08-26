@@ -25,7 +25,17 @@ const GOOGLE_COLOR = '#1a73e8';
 const EVENT_PURPLE = '#8b5cf6';
 const EVENT_GOOGLE_BLUE = '#4f78b8';
 const EVENT_OUTLOOK_GREEN = '#0e7c3f';
-const COLOR_SWATCHES = ['#8b5cf6', '#1a73e8', '#0e7c3f', '#dc2626', '#f97316', '#eab308'] as const;
+const COLOR_SWATCHES = [
+  '#8b5cf6',
+  '#1a73e8',
+  '#0e7c3f',
+  '#dc2626',
+  '#f97316',
+  '#eab308',
+  '#ec4899',
+  '#06b6d4',
+  '#6b7280',
+] as const;
 const RECURRENCE_OPTIONS = [
   { value: 'none', label: 'Does not repeat' },
   { value: 'daily', label: 'Daily' },
