@@ -70,6 +70,27 @@ Google Cloud project: `calendar-sync-502204`, OAuth client type: Web application
 4. Visit `http://localhost:3001/api/google/login` once to generate `.tokens.json`
 5. Visit `http://localhost:3001` to see the merged calendar
 
+## Running as an always-on local service
+
+On the primary machine the app runs in the background in production mode, kept alive by two
+LaunchAgents in `~/Library/LaunchAgents/` (not in the repo, they hold absolute paths):
+
+- `com.calendarsync.dev` runs `scripts/serve.sh` — builds if needed, then `next start` on
+  `http://localhost:3000`. `KeepAlive` restarts it if the process exits.
+- `com.calendarsync.watchdog` runs `scripts/watchdog.sh` every 30s — makes a real HTTP request
+  and force-restarts the server if it stops responding (catches hangs, which `KeepAlive` misses).
+
+Workflow:
+
+- **After changing code, run `npm run deploy`.** It rebuilds and restarts the service. If the
+  build fails, the running app is left untouched.
+- `npm run dev` still works for iterating; it uses port 3001 while the service holds 3000.
+- Logs: `~/Library/Logs/calendar-sync/{dev,build,watchdog}.log`.
+- Manual control: `launchctl unload|load ~/Library/LaunchAgents/com.calendarsync.dev.plist`.
+
+The app moved out of `~/Documents` (iCloud Drive) to `~/dev/calendar-sync` — iCloud's file
+provider was deadlocking Next's file reads and wedging the server.
+
 ## Known issues / notes
 
 - Outlook ICS parser required manual unescaping of `\,` and `\;` characters (standard ICS escaping). Fixed in `outlook/route.ts` via `.replace()` after parsing.

@@ -302,7 +302,7 @@ export default function Home() {
                     source: 'Outlook' as const,
                   };
                 })
-                .filter((e): e is CalendarEvent => e !== null)
+                .filter((e: CalendarEvent | null): e is CalendarEvent => e !== null)
             : [];
 
         const googleEvents =
@@ -334,7 +334,7 @@ export default function Home() {
                     source: 'Google' as const,
                   };
                 })
-                .filter((e): e is CalendarEvent => e !== null)
+                .filter((e: CalendarEvent | null): e is CalendarEvent => e !== null)
             : [];
 
         if (outlookData.status !== 'success') setError((p) => p || outlookData.error);
