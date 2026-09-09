@@ -215,6 +215,7 @@ export default function Home() {
   const [outlookCount, setOutlookCount] = useState(0);
   const [googleCount, setGoogleCount] = useState(0);
   const [outlookSyncedAt, setOutlookSyncedAt] = useState<string | null>(null);
+  const [tzWarnings, setTzWarnings] = useState<string[]>([]);
   const [relativeNow, setRelativeNow] = useState(new Date());
   const [view, setView] = useState<View>(Views.WORK_WEEK);
   const [date, setDate] = useState(new Date());
@@ -346,6 +347,11 @@ export default function Home() {
         setOutlookCount(outlookEvents.length);
         setGoogleCount(googleEvents.length);
         setOutlookSyncedAt(typeof outlookData?.syncedAt === 'string' ? outlookData.syncedAt : null);
+        setTzWarnings(
+          Array.isArray(outlookData?.warnings)
+            ? outlookData.warnings.filter((w: unknown): w is string => typeof w === 'string')
+            : [],
+        );
         setEvents([...outlookEvents, ...googleEvents]);
         if (!isBackgroundSync) {
           setLoading(false);
@@ -942,6 +948,30 @@ export default function Home() {
           <button
             onClick={() => setError(null)}
             style={{ background: 'none', border: 'none', color: '#c00', cursor: 'pointer' }}
+          >
+            dismiss
+          </button>
+        </div>
+      )}
+
+      {tzWarnings.length > 0 && (
+        <div
+          style={{
+            color: '#8a5a00',
+            background: '#fff4d6',
+            border: '1px solid #e5c675',
+            borderRadius: 8,
+            padding: '8px 12px',
+            marginBottom: 12,
+            fontSize: 13,
+          }}
+        >
+          {tzWarnings.map((w, i) => (
+            <div key={i}>Timezone warning: {w}</div>
+          ))}
+          <button
+            onClick={() => setTzWarnings([])}
+            style={{ background: 'none', border: 'none', color: '#8a5a00', cursor: 'pointer', padding: 0, marginTop: 4 }}
           >
             dismiss
           </button>

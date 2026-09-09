@@ -15,6 +15,11 @@ set -u
 export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export NEXT_TELEMETRY_DISABLED=1
 export NODE_ENV=production
+# Pin the server timezone so date handling is deterministic regardless of the host.
+# The Outlook parser converts every event to an explicit zone; if an unknown TZID ever
+# slips through it now falls back to UTC (see src/lib/windows-timezones.ts), and pinning
+# TZ here means that fallback behaves the same on any machine.
+export TZ=UTC
 export NODE_OPTIONS="--max-old-space-size=1536"
 
 REPO="/Users/wallyhamidzadah/dev/calendar-sync"

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { RRule } from "rrule";
+import { resolveTimeZone } from "@/lib/windows-timezones";
 
 type CalendarEvent = {
   summary: string;
@@ -12,25 +13,36 @@ type CalendarEvent = {
 };
 
 const MY_EMAIL = "wally.hamidzadah.2027@marshall.usc.edu";
-const WINDOWS_TZ_TO_IANA: Record<string, string> = {
-  "Pacific Standard Time": "America/Los_Angeles",
-  "Mountain Standard Time": "America/Denver",
-  "Central Standard Time": "America/Chicago",
-  "Eastern Standard Time": "America/New_York",
-  "Singapore Standard Time": "Asia/Singapore",
-  UTC: "UTC",
-};
+
+/**
+ * TZIDs from the current feed that could not be resolved to a real zone. Collected
+ * per-request (reset at the top of GET) and returned in the API response so the UI can
+ * show a banner instead of the old behaviour: silently converting with the server's
+ * local timezone and producing an event that is hours off but looks plausible.
+ */
+const unresolvedTzids = new Set<string>();
+
+/**
+ * Resolve a feed TZID to an IANA zone, recording a warning if it is unrecognised.
+ * Returns null only for an empty input (caller then treats the time as floating/UTC).
+ */
+function ianaZoneFor(tzid: string | null): string | null {
+  const resolved = resolveTimeZone(tzid);
+  if (!resolved.input) return null;
+  if (!resolved.ok) {
+    unresolvedTzids.add(resolved.input);
+    console.warn(
+      `[Outlook API] Unrecognised TZID "${resolved.input}" - falling back to UTC. ` +
+        `Add it to src/lib/windows-timezones.ts.`
+    );
+  }
+  return resolved.iana;
+}
 
 function extractTzid(line: string | null) {
   if (!line) return null;
   const match = line.match(/;TZID=([^:;]+)/i);
   return match?.[1]?.trim() || null;
-}
-
-function mapWindowsTzidToIana(tzid: string | null) {
-  if (!tzid) return null;
-  const normalized = tzid.trim();
-  return WINDOWS_TZ_TO_IANA[normalized] || normalized;
 }
 
 function getTimeZoneOffsetMs(date: Date, timeZone: string) {
@@ -118,18 +130,16 @@ function parseIcsDateToDate(value: string, tzid?: string | null): Date | null {
       return new Date(Date.UTC(year, month - 1, day, hour, minute, second));
     }
 
-    const mappedTz = mapWindowsTzidToIana(tzid ?? null);
-    if (mappedTz) {
-      try {
-        return zonedLocalToUtc(year, month, day, hour, minute, second, mappedTz);
-      } catch {
-        // Fall back below if timezone conversion fails.
-      }
+    // `ianaZoneFor` always returns a zone Intl accepts (or null for an empty TZID),
+    // falling back to UTC and recording a warning for anything unrecognised. It never
+    // returns the server's local zone, so an unknown TZID is off by hours at most -
+    // not silently shifted into whatever timezone this machine happens to run in.
+    const mappedTz = ianaZoneFor(tzid ?? null) ?? "Etc/UTC";
+    try {
+      return zonedLocalToUtc(year, month, day, hour, minute, second, mappedTz);
+    } catch {
+      return new Date(Date.UTC(year, month - 1, day, hour, minute, second));
     }
-
-    return new Date(
-      `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}`
-    );
   }
 
   return null;
@@ -311,7 +321,7 @@ function parseEvents(raw: string): CalendarEvent[] {
 
       // Parse RRULE and generate occurrences
       const rruleOptions = RRule.parseString(event.rrule);
-      const mappedRruleTzid = mapWindowsTzidToIana(event.dtstartTzid ?? event.dtendTzid);
+      const mappedRruleTzid = ianaZoneFor(event.dtstartTzid ?? event.dtendTzid);
       const rruleSeedDtstart =
         mappedRruleTzid && event.dtstart && !event.dtstart.endsWith("Z")
           ? parseIcsFloatingLocalDate(event.dtstart) ?? startDate
@@ -430,8 +440,12 @@ export async function GET() {
   }
 
   const raw = await res.text();
+  unresolvedTzids.clear();
   const events = parseEvents(raw);
   const syncedAt = new Date().toISOString();
+  const warnings = [...unresolvedTzids].map(
+    (tz) => `Unrecognised timezone "${tz}" in the Outlook feed - those events were placed using UTC and may be off by a few hours.`
+  );
   
   // Debug: count all RRULE lines in raw ICS (with or without parameters)
   const lines = unfoldLines(raw).split(/\r?\n/);
@@ -450,6 +464,7 @@ export async function GET() {
     status: "success",
     count: events.length,
     syncedAt,
+    warnings,
     cleanedEvents,
   });
 }

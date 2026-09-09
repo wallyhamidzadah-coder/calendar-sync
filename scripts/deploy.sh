@@ -18,6 +18,13 @@ LABEL="com.calendarsync.dev"
 UID_NUM="$(id -u)"
 cd "$REPO" || exit 1
 
+echo "Checking timezone handling ..."
+if ! node scripts/check-timezones.mjs; then
+  echo
+  echo "TIMEZONE CHECK FAILED - the running app was left untouched. Fix src/lib/windows-timezones.ts and rerun."
+  exit 1
+fi
+
 echo "Building ..."
 if ! npm run build; then
   echo
