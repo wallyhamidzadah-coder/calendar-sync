@@ -601,6 +601,7 @@ export default function Home() {
             id: selectedEvent.id,
             ...formData,
             customColor: formCustomColor || undefined,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             scope: editScope !== 'single' ? editScope : undefined,
             seriesId: editScope !== 'single' ? editSeriesId || undefined : undefined,
             originalStart:

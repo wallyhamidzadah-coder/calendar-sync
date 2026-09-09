@@ -1,6 +1,14 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import {
+  toWallTimeString,
+  wallTimeParts,
+  wallTimeDurationMs,
+  withWallClock,
+  addWallMs,
+  sanitizeTimeZone,
+} from '@/lib/wall-time';
 
 async function getFreshAccessToken() {
   const tokenPath = path.join(process.cwd(), '.tokens.json');
@@ -127,8 +135,9 @@ async function updateAllInSeries(params: {
   end: string;
   location?: string;
   customColor?: string;
+  timeZone?: string;
 }) {
-  const { accessToken, seriesId, summary, start, end, location, customColor } = params;
+  const { accessToken, seriesId, summary, start, end, location, customColor, timeZone } = params;
 
   const master = await fetchEvent(accessToken, seriesId);
   const masterStartStr = master.start?.dateTime || master.start?.date;
@@ -136,18 +145,13 @@ async function updateAllInSeries(params: {
     return NextResponse.json({ error: 'Series has no start time' }, { status: 400 });
   }
 
-  const newStart = new Date(start);
-  const newEnd = new Date(end);
-  const durationMs = newEnd.getTime() - newStart.getTime();
-
-  const adjustedStart = new Date(masterStartStr);
-  adjustedStart.setHours(
-    newStart.getHours(),
-    newStart.getMinutes(),
-    newStart.getSeconds(),
-    0
-  );
-  const adjustedEnd = new Date(adjustedStart.getTime() + durationMs);
+  // Keep the master's start date, swap in the new wall-clock time of day. All maths
+  // here is on zoneless wall time so it never depends on the server's timezone; Google
+  // resolves the instant using the series' own zone.
+  const zone = master.start?.timeZone || timeZone || 'Etc/UTC';
+  const durationMs = wallTimeDurationMs(start, end);
+  const adjustedStart = withWallClock(masterStartStr, wallTimeParts(start));
+  const adjustedEnd = addWallMs(adjustedStart, durationMs);
 
   const calRes = await fetch(
     `https://www.googleapis.com/calendar/v3/calendars/primary/events/${seriesId}`,
@@ -160,8 +164,8 @@ async function updateAllInSeries(params: {
       body: JSON.stringify({
         summary,
         location: location || undefined,
-        start: { dateTime: adjustedStart.toISOString() },
-        end: { dateTime: adjustedEnd.toISOString() },
+        start: { dateTime: adjustedStart, timeZone: zone },
+        end: { dateTime: adjustedEnd, timeZone: zone },
         extendedProperties: extendedPropertiesFor(customColor),
       }),
     }
@@ -188,8 +192,9 @@ async function updateFollowingInSeries(params: {
   end: string;
   location?: string;
   customColor?: string;
+  timeZone?: string;
 }) {
-  const { accessToken, seriesId, originalStart, summary, start, end, location, customColor } =
+  const { accessToken, seriesId, originalStart, summary, start, end, location, customColor, timeZone } =
     params;
 
   const master = await fetchEvent(accessToken, seriesId);
@@ -246,12 +251,12 @@ async function updateFollowingInSeries(params: {
         summary,
         location: location || undefined,
         start: {
-          dateTime: new Date(start).toISOString(),
-          timeZone: master.start?.timeZone || undefined,
+          dateTime: toWallTimeString(start),
+          timeZone: master.start?.timeZone || timeZone || 'Etc/UTC',
         },
         end: {
-          dateTime: new Date(end).toISOString(),
-          timeZone: master.end?.timeZone || undefined,
+          dateTime: toWallTimeString(end),
+          timeZone: master.end?.timeZone || master.start?.timeZone || timeZone || 'Etc/UTC',
         },
         recurrence: newRecurrence,
         extendedProperties: extendedPropertiesFor(customColor),
@@ -283,6 +288,7 @@ export async function PUT(req: Request) {
 
   const body = await req.json();
   const { id, summary, start, end, location, customColor, scope, seriesId, originalStart } = body;
+  const timeZone = sanitizeTimeZone(body.timeZone);
 
   if (!id || !summary || !start || !end) {
     return NextResponse.json(
@@ -303,6 +309,7 @@ export async function PUT(req: Request) {
         end,
         location,
         customColor,
+        timeZone,
       });
     }
 
@@ -322,6 +329,7 @@ export async function PUT(req: Request) {
         end,
         location,
         customColor,
+        timeZone,
       });
     }
   } catch (err: any) {
@@ -342,8 +350,8 @@ export async function PUT(req: Request) {
       body: JSON.stringify({
         summary,
         location: location || undefined,
-        start: { dateTime: new Date(start).toISOString() },
-        end: { dateTime: new Date(end).toISOString() },
+        start: { dateTime: toWallTimeString(start), timeZone: timeZone || 'Etc/UTC' },
+        end: { dateTime: toWallTimeString(end), timeZone: timeZone || 'Etc/UTC' },
         extendedProperties: extendedPropertiesFor(customColor),
       }),
     }

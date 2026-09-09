@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { toWallTimeString, sanitizeTimeZone } from '@/lib/wall-time';
 
 async function getFreshAccessToken() {
   const tokenPath = path.join(process.cwd(), '.tokens.json');
@@ -51,6 +52,12 @@ export async function POST(req: Request) {
 
   const accessToken = await getFreshAccessToken();
 
+  // The form sends zoneless wall-clock strings ("2026-09-09T14:00"). Hand them to
+  // Google together with the viewer's IANA zone and let Google resolve the instant,
+  // so the result never depends on the server's own timezone. Fall back to UTC only
+  // if the client sent no usable zone.
+  const zone = sanitizeTimeZone(timeZone) ?? 'Etc/UTC';
+
   const calRes = await fetch(
     'https://www.googleapis.com/calendar/v3/calendars/primary/events',
     {
@@ -63,12 +70,12 @@ export async function POST(req: Request) {
         summary,
         location: location || undefined,
         start: {
-          dateTime: new Date(start).toISOString(),
-          timeZone: typeof timeZone === 'string' && timeZone ? timeZone : undefined,
+          dateTime: toWallTimeString(start),
+          timeZone: zone,
         },
         end: {
-          dateTime: new Date(end).toISOString(),
-          timeZone: typeof timeZone === 'string' && timeZone ? timeZone : undefined,
+          dateTime: toWallTimeString(end),
+          timeZone: zone,
         },
         recurrence:
           typeof recurrenceRule === 'string' && recurrenceRule.trim().length > 0

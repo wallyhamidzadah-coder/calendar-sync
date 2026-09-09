@@ -87,6 +87,31 @@ check(
   );
 }
 
+// --- wall-time helpers for event create/update ------------------------
+{
+  const wt = await import("../src/lib/wall-time.ts");
+  check(
+    'toWallTimeString keeps the wall clock and drops any zone ("2pm" stays "2pm")',
+    wt.toWallTimeString("2026-09-09T14:00") === "2026-09-09T14:00:00" &&
+      wt.toWallTimeString("2026-09-09T14:00:00.000Z") === "2026-09-09T14:00:00"
+  );
+  check(
+    "wallTimeDurationMs ignores the offset (30 min stays 30 min)",
+    wt.wallTimeDurationMs("2026-09-09T14:00", "2026-09-09T14:30") === 30 * 60 * 1000
+  );
+  check(
+    "withWallClock swaps time of day onto a series master date",
+    wt.withWallClock("2026-11-02T10:00:00-08:00", { hour: 9, minute: 15, second: 0 }) ===
+      "2026-11-02T09:15:00"
+  );
+  check(
+    "sanitizeTimeZone accepts a real IANA zone and rejects junk",
+    wt.sanitizeTimeZone("America/Los_Angeles") === "America/Los_Angeles" &&
+      wt.sanitizeTimeZone("Pacific Standard Time") === undefined &&
+      wt.sanitizeTimeZone("'; DROP TABLE") === undefined
+  );
+}
+
 console.log("");
 if (failed) {
   console.error(`timezone check: ${failed} failure(s)`);
