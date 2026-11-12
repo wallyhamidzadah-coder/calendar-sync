@@ -273,9 +273,19 @@ export default function Home() {
       setLoading(true);
     }
 
+    // Each source fails independently: a network error or non-JSON response becomes an
+    // `{ error }` object (no `status`), so the existing error branch below reports it and the
+    // other source still renders instead of the whole load hanging or rejecting.
+    const fetchSource = (url: string, label: string) =>
+      fetch(url)
+        .then((res) => res.json())
+        .catch((err: unknown) => ({
+          error: `${label}: ${err instanceof Error ? err.message : 'request failed'}`,
+        }));
+
     Promise.all([
-      fetch('/api/outlook').then((res) => res.json()),
-      fetch('/api/google/events').then((res) => res.json()),
+      fetchSource('/api/outlook', 'Outlook'),
+      fetchSource('/api/google/events', 'Google'),
     ])
       .then(([outlookData, googleData]) => {
         const outlookEvents =

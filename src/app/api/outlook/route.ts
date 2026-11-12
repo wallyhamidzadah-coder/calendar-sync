@@ -431,7 +431,19 @@ export async function GET() {
     return NextResponse.json({ error: "Missing OUTLOOK_ICS_URL in .env.local" }, { status: 500 });
   }
 
-  const res = await fetch(url, { cache: "no-store" });
+  let res: Response | undefined;
+  // 2 attempts x 8s keeps the worst case (~16s) short enough that the UI isn't stuck on
+  // "Loading events..." for a minute when Microsoft is unreachable.
+  for (let attempt = 0; attempt < 2 && !res; attempt++) {
+    try {
+      res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    } catch (err) {
+      console.error(`[Outlook API] fetch attempt ${attempt + 1} failed:`, err);
+    }
+  }
+  if (!res) {
+    return NextResponse.json({ error: "Could not reach Outlook feed (network)" }, { status: 504 });
+  }
   if (!res.ok) {
     return NextResponse.json(
       { error: "Failed to fetch ICS feed", status: res.status },
