@@ -978,7 +978,7 @@ export default function Home() {
           }}
         >
           {tzWarnings.map((w, i) => (
-            <div key={i}>Timezone warning: {w}</div>
+            <div key={i}>Warning: {w}</div>
           ))}
           <button
             onClick={() => setTzWarnings([])}

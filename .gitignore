@@ -35,6 +35,8 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 .tokens.json
+.outlook-cache.json
+.outlook-cache.json.tmp
 
 # vercel
 .vercel
