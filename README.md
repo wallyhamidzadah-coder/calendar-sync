@@ -16,6 +16,10 @@ A local web app that merges Outlook (USC Microsoft 365) and Google Calendar into
 - Meeting-link detection (Zoom/Teams/Meet, Google Meet via hangoutLink), attendee list display,
   search, keyboard shortcuts (m/w/d): working
 - Browser notifications with app-generated chime, background sync every 10 min: working
+- Changes show immediately and sync to Google in the background; Delete removes the open event
+  and Return saves the create/edit form: working
+- Edits and drags keep the event's description, guests, reminders and meeting link: working
+- Saved copy of the Outlook feed, shown when Microsoft can't be reached: working
 - Conflict detection, AI scheduling: not started
 
 ## Architecture

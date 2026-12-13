@@ -5,7 +5,8 @@ import { Calendar, dateFnsLocalizer, SlotInfo, Views, type View } from 'react-bi
 import withDragAndDrop, {
   type EventInteractionArgs,
 } from 'react-big-calendar/lib/addons/dragAndDrop';
-import { format, parse, startOfWeek, getDay } from 'date-fns';
+import { format, parse, startOfWeek, getDay, addDays, differenceInCalendarDays } from 'date-fns';
+import { RRule } from 'rrule';
 import 'react-big-calendar/lib/css/react-big-calendar.css';
 import 'react-big-calendar/lib/addons/dragAndDrop/styles.css';
 import './calendar-overrides.css';
@@ -105,7 +106,38 @@ type CalendarEvent = {
   hangoutLink?: string | null;
   recurringEventId?: string | null;
   source: 'Outlook' | 'Google';
+  // Shown on screen but not yet confirmed by a reload from Google, so it can't be changed yet.
+  pending?: boolean;
 };
+
+// Start times a new recurring event will have, so the whole series shows before Google
+// answers. Works on wall-clock time (stored as UTC) so a 2pm event stays at 2pm across DST.
+function previewOccurrences(start: Date, rule: string): Date[] {
+  const floating = (d: Date) =>
+    new Date(
+      Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()),
+    );
+  const horizon = addDays(new Date(), 90); // same window /api/google/events returns
+
+  try {
+    const options = RRule.parseString(rule.replace(/^RRULE:/, ''));
+    const occurrences = new RRule({ ...options, dtstart: floating(start) })
+      .between(floating(start), floating(horizon), true)
+      .map(
+        (d) =>
+          new Date(
+            d.getUTCFullYear(),
+            d.getUTCMonth(),
+            d.getUTCDate(),
+            d.getUTCHours(),
+            d.getUTCMinutes(),
+          ),
+      );
+    return occurrences.length > 0 ? occurrences : [start];
+  } catch {
+    return [start];
+  }
+}
 
 function hasMeetingLink(event: CalendarEvent): string | null {
   if (event.hangoutLink) return event.hangoutLink;
@@ -209,7 +241,10 @@ export default function Home() {
   const [editSeriesId, setEditSeriesId] = useState<string | null>(null);
   const [editOriginalStart, setEditOriginalStart] = useState<Date | null>(null);
   const [creating, setCreating] = useState(false);
-  const [saving, setSaving] = useState(false);
+  // Separate from `error` so that a successful background sync doesn't wipe it.
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const pendingWritesRef = useRef(0);
+  const writeVersionRef = useRef(0);
   const [showOutlook, setShowOutlook] = useState(true);
   const [showGoogle, setShowGoogle] = useState(true);
   const [outlookCount, setOutlookCount] = useState(0);
@@ -282,6 +317,9 @@ export default function Home() {
         .catch((err: unknown) => ({
           error: `${label}: ${err instanceof Error ? err.message : 'request failed'}`,
         }));
+
+    const versionAtStart = writeVersionRef.current;
+    const hadPendingWrites = pendingWritesRef.current > 0;
 
     Promise.all([
       fetchSource('/api/outlook', 'Outlook'),
@@ -362,7 +400,14 @@ export default function Home() {
             ? outlookData.warnings.filter((w: unknown): w is string => typeof w === 'string')
             : [],
         );
-        setEvents([...outlookEvents, ...googleEvents]);
+        const googleIsStale =
+          hadPendingWrites || writeVersionRef.current !== versionAtStart;
+        setEvents((prev) => [
+          ...outlookEvents,
+          ...(googleIsStale || googleData.status !== 'success'
+            ? prev.filter((e) => e.source === 'Google')
+            : googleEvents),
+        ]);
         if (!isBackgroundSync) {
           setLoading(false);
         }
@@ -474,6 +519,43 @@ export default function Home() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  // Delete/Backspace removes the event whose details are open. Re-subscribes on every
+  // render so the handler always sees the current events. A Mac's "delete" key is Backspace.
+  useEffect(() => {
+    function handleDeleteKey(e: KeyboardEvent) {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!selectedEvent || editing || creating || recurrenceAction || modalClosing) return;
+      if (selectedEvent.source !== 'Google' || selectedEvent.pending) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+
+      e.preventDefault();
+      startDelete(selectedEvent); // recurring events still ask which ones to delete
+    }
+
+    window.addEventListener('keydown', handleDeleteKey);
+    return () => window.removeEventListener('keydown', handleDeleteKey);
+  });
+
+  // Enter/Return saves while the new-event or edit form is open.
+  useEffect(() => {
+    function handleEnterKey(e: KeyboardEvent) {
+      if (e.key !== 'Enter' || e.repeat || e.isComposing) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (!(creating || editing) || recurrenceAction || modalClosing) return;
+      // Leave Enter alone on buttons and dropdowns, so it still presses Cancel or opens a list.
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'BUTTON' || activeTag === 'SELECT') return;
+
+      e.preventDefault();
+      handleSave();
+    }
+
+    window.addEventListener('keydown', handleEnterKey);
+    return () => window.removeEventListener('keydown', handleEnterKey);
+  });
+
   if (loading) return <main style={{ padding: 40 }}>Loading events...</main>;
 
   const filteredEvents = events.filter((e) => {
@@ -517,7 +599,7 @@ export default function Home() {
       setRecurrenceAction({ type: 'delete', event });
       return;
     }
-    void handleDelete(event);
+    handleDelete(event);
   }
 
   function chooseScope(scope: 'single' | 'following' | 'all') {
@@ -530,7 +612,7 @@ export default function Home() {
     if (type === 'edit') {
       openEditForm(event);
     } else {
-      void handleDelete(event, scope, event.recurringEventId || null, event.start);
+      handleDelete(event, scope, event.recurringEventId || null, event.start);
     }
   }
 
@@ -584,60 +666,161 @@ export default function Home() {
     );
   }
 
-  async function handleSave() {
-    setSaving(true);
+  // Shows a change immediately, sends it to Google in the background, and undoes it if
+  // Google rejects it. Once nothing is in flight, a silent sync picks up Google's version.
+  async function applyChange(
+    removed: CalendarEvent[],
+    added: CalendarEvent[],
+    request: () => Promise<Response>,
+    failureMessage: string,
+  ) {
+    pendingWritesRef.current += 1;
+    writeVersionRef.current += 1;
+    setSaveError(null);
+    setEvents((prev) => [...prev.filter((e) => !removed.includes(e)), ...added]);
+
     try {
-      if (creating) {
-        const res = await fetch('/api/google/create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...formData,
-            customColor: formCustomColor || undefined,
-            recurrenceRule:
-              formRecurrence === 'custom'
-                ? buildCustomRRule()
-                : RRULE_BY_RECURRENCE[formRecurrence] || undefined,
-            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          }),
-        });
-        const data = await res.json();
-        if (data.status !== 'success') throw new Error(data.error || 'Create failed');
-      } else if (editing && selectedEvent?.id) {
-        const res = await fetch('/api/google/update', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: selectedEvent.id,
-            ...formData,
-            customColor: formCustomColor || undefined,
-            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            scope: editScope !== 'single' ? editScope : undefined,
-            seriesId: editScope !== 'single' ? editSeriesId || undefined : undefined,
-            originalStart:
-              editScope === 'following' && editOriginalStart
-                ? editOriginalStart.toISOString()
-                : undefined,
-          }),
-        });
-        const data = await res.json();
-        if (data.status !== 'success') throw new Error(data.error || 'Update failed');
+      const res = await request();
+      const data = await res.json();
+      if (data.status !== 'success') throw new Error(data.error || failureMessage);
+
+      // A new single event gets its real id right away, so it can be edited at once.
+      if (removed.length === 0 && added.length === 1 && data.event?.id) {
+        setEvents((prev) =>
+          prev.map((e) =>
+            e === added[0] ? { ...e, id: data.event.id, pending: false } : e,
+          ),
+        );
       }
-      setCreating(false);
-      setEditing(false);
-      setSelectedEvent(null);
-      setEditScope('single');
-      setEditSeriesId(null);
-      setEditOriginalStart(null);
-      loadEvents();
     } catch (err: any) {
-      setError(err.message);
+      setEvents((prev) => [...prev.filter((e) => !added.includes(e)), ...removed]);
+      setSaveError(`${failureMessage}: ${err.message}`);
     } finally {
-      setSaving(false);
+      pendingWritesRef.current -= 1;
+      writeVersionRef.current += 1;
+      if (pendingWritesRef.current === 0) {
+        loadEvents({ background: true });
+      }
     }
   }
 
-  async function handleDelete(
+  // The loaded events a change applies to, given the recurrence scope.
+  function eventsInScope(
+    event: CalendarEvent,
+    scope: 'single' | 'following' | 'all',
+    seriesId?: string | null,
+    originalStart?: Date | null,
+  ) {
+    return events.filter((e) => {
+      if (e.source !== 'Google') return false;
+      if (scope === 'single' || !seriesId) return e.id === event.id;
+      if (e.recurringEventId !== seriesId) return false;
+      return scope === 'all' || !originalStart || e.start >= originalStart;
+    });
+  }
+
+  function handleSave() {
+    const start = new Date(formData.start);
+    const end = new Date(formData.end);
+    if (!formData.summary || isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) {
+      setSaveError('Add a title, and an end time after the start time.');
+      return;
+    }
+
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const changes = {
+      title: formData.summary,
+      location: formData.location || null,
+      customColor: formCustomColor,
+    };
+
+    if (creating) {
+      const recurrenceRule =
+        formRecurrence === 'custom'
+          ? buildCustomRRule()
+          : RRULE_BY_RECURRENCE[formRecurrence] || undefined;
+      const duration = end.getTime() - start.getTime();
+      const starts = recurrenceRule ? previewOccurrences(start, recurrenceRule) : [start];
+      const added = starts.map((s) => ({
+        ...changes,
+        start: s,
+        end: new Date(s.getTime() + duration),
+        source: 'Google' as const,
+        pending: true,
+      }));
+      const body = JSON.stringify({
+        ...formData,
+        customColor: formCustomColor || undefined,
+        recurrenceRule,
+        timeZone,
+      });
+      void applyChange(
+        [],
+        added,
+        () =>
+          fetch('/api/google/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+          }),
+        `Couldn't create "${formData.summary}"`,
+      );
+    } else if (editing && selectedEvent?.id) {
+      const duration = end.getTime() - start.getTime();
+      const removed = eventsInScope(selectedEvent, editScope, editSeriesId, editOriginalStart);
+      const dayShift =
+        editScope === 'following' && editOriginalStart
+          ? differenceInCalendarDays(start, editOriginalStart)
+          : 0;
+      const added = removed.map((e) => {
+        let nextStart = start;
+        if (editScope !== 'single') {
+          // Series edits keep each occurrence's date and take the new time of day.
+          nextStart = addDays(e.start, dayShift);
+          nextStart.setHours(start.getHours(), start.getMinutes(), 0, 0);
+        }
+        return {
+          ...e,
+          ...changes,
+          start: nextStart,
+          end: new Date(nextStart.getTime() + duration),
+          pending: editScope !== 'single',
+        };
+      });
+      const body = JSON.stringify({
+        id: selectedEvent.id,
+        ...formData,
+        customColor: formCustomColor || undefined,
+        timeZone,
+        scope: editScope !== 'single' ? editScope : undefined,
+        seriesId: editScope !== 'single' ? editSeriesId || undefined : undefined,
+        originalStart:
+          editScope === 'following' && editOriginalStart
+            ? editOriginalStart.toISOString()
+            : undefined,
+      });
+      void applyChange(
+        removed,
+        added,
+        () =>
+          fetch('/api/google/update', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+          }),
+        `Couldn't save "${formData.summary}"`,
+      );
+    }
+
+    setCreating(false);
+    setEditing(false);
+    setSelectedEvent(null);
+    setEditScope('single');
+    setEditSeriesId(null);
+    setEditOriginalStart(null);
+  }
+
+  function handleDelete(
     target?: CalendarEvent,
     scope: 'single' | 'following' | 'all' = 'single',
     seriesId?: string | null,
@@ -645,92 +828,60 @@ export default function Home() {
   ) {
     const event = target || selectedEvent;
     if (!event?.id) return;
-    setSaving(true);
-    try {
-      const params = new URLSearchParams({ id: event.id });
-      if (scope !== 'single' && seriesId) {
-        params.set('scope', scope);
-        params.set('seriesId', seriesId);
-        if (scope === 'following' && originalStart) {
-          params.set('originalStart', originalStart.toISOString());
-        }
+
+    const params = new URLSearchParams({ id: event.id });
+    if (scope !== 'single' && seriesId) {
+      params.set('scope', scope);
+      params.set('seriesId', seriesId);
+      if (scope === 'following' && originalStart) {
+        params.set('originalStart', originalStart.toISOString());
       }
-      const res = await fetch(`/api/google/delete?${params.toString()}`, {
-        method: 'DELETE',
-      });
-      const data = await res.json();
-      if (data.status !== 'success') throw new Error(data.error || 'Delete failed');
-      setSelectedEvent(null);
-      loadEvents();
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setSaving(false);
     }
+    void applyChange(
+      eventsInScope(event, scope, seriesId, originalStart),
+      [],
+      () => fetch(`/api/google/delete?${params.toString()}`, { method: 'DELETE' }),
+      `Couldn't delete "${event.title}"`,
+    );
+    setSelectedEvent(null);
   }
 
-  async function persistEventTimeChange(event: CalendarEvent, start: Date, end: Date) {
-    const res = await fetch('/api/google/update', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: event.id,
-        summary: event.title,
-        start,
-        end,
-        location: event.location || '',
-        customColor: event.customColor || undefined,
-      }),
-    });
-
-    const data = await res.json();
-    if (data.status !== 'success') {
-      throw new Error(data.error || 'Update failed');
-    }
-  }
-
-  async function handleEventTimeChange({
+  function handleEventTimeChange({
     event,
     start,
     end,
   }: EventInteractionArgs<CalendarEvent>) {
-    if (event.source !== 'Google' || !event.id) {
+    if (event.source !== 'Google' || !event.id || event.pending) {
       return;
     }
 
-    const nextStart = new Date(start);
-    const nextEnd = new Date(end);
-    const previousStart = event.start;
-    const previousEnd = event.end;
-
-    setEvents((prev) =>
-      prev.map((e) =>
-        e.source === 'Google' && e.id === event.id
-          ? { ...e, start: nextStart, end: nextEnd }
-          : e
-      )
+    const moved = { ...event, start: new Date(start), end: new Date(end) };
+    void applyChange(
+      [event],
+      [moved],
+      () =>
+        fetch('/api/google/update', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: event.id,
+            summary: event.title,
+            start: moved.start,
+            end: moved.end,
+            location: event.location || '',
+            customColor: event.customColor || undefined,
+          }),
+        }),
+      `Couldn't reschedule "${event.title}"`,
     );
-
-    try {
-      await persistEventTimeChange(event, nextStart, nextEnd);
-    } catch (err: any) {
-      setEvents((prev) =>
-        prev.map((e) =>
-          e.source === 'Google' && e.id === event.id
-            ? { ...e, start: previousStart, end: previousEnd }
-            : e
-        )
-      );
-      setError(err.message || 'Failed to reschedule event');
-    }
   }
 
   function handleEventDrop(args: EventInteractionArgs<CalendarEvent>) {
-    void handleEventTimeChange(args);
+    handleEventTimeChange(args);
   }
 
   function handleEventResize(args: EventInteractionArgs<CalendarEvent>) {
-    void handleEventTimeChange(args);
+    handleEventTimeChange(args);
   }
 
   function closeModal() {
@@ -965,6 +1116,18 @@ export default function Home() {
         </div>
       )}
 
+      {saveError && !creating && !editing && (
+        <div style={{ color: '#c00', marginBottom: 12 }}>
+          Warning: {saveError}{' '}
+          <button
+            onClick={() => setSaveError(null)}
+            style={{ background: 'none', border: 'none', color: '#c00', cursor: 'pointer' }}
+          >
+            dismiss
+          </button>
+        </div>
+      )}
+
       {tzWarnings.length > 0 && (
         <div
           style={{
@@ -1013,10 +1176,10 @@ export default function Home() {
           selectable
           resizable
           draggableAccessor={(event: CalendarEvent) =>
-            isDnDView && event.source === 'Google'
+            isDnDView && event.source === 'Google' && !event.pending
           }
           resizableAccessor={(event: CalendarEvent) =>
-            isDnDView && event.source === 'Google'
+            isDnDView && event.source === 'Google' && !event.pending
           }
           onEventDrop={handleEventDrop}
           onEventResize={handleEventResize}
@@ -1044,7 +1207,12 @@ export default function Home() {
             };
           }}
           onSelectEvent={(event: CalendarEvent) => setSelectedEvent(event)}
-          onSelectSlot={(slot: SlotInfo) => openCreateForm(slot.start, slot.end)}
+          onSelectSlot={(slot: SlotInfo) => {
+            // react-big-calendar leaves a keydown listener behind after a mouse press and
+            // replays that press on the next key, which opened the New Event form.
+            if (window.event?.type.startsWith('key')) return;
+            openCreateForm(slot.start, slot.end);
+          }}
         />
       </div>
 
@@ -1094,26 +1262,23 @@ export default function Home() {
                   <button
                     style={{ ...buttonSecondary, width: '100%', marginRight: 0 }}
                     onClick={() => chooseScope('single')}
-                    disabled={saving}
                   >
                     This event
                   </button>
                   <button
                     style={{ ...buttonSecondary, width: '100%', marginRight: 0 }}
                     onClick={() => chooseScope('following')}
-                    disabled={saving}
                   >
                     This and following events
                   </button>
                   <button
                     style={{ ...buttonSecondary, width: '100%', marginRight: 0 }}
                     onClick={() => chooseScope('all')}
-                    disabled={saving}
                   >
                     All events in the series
                   </button>
                 </div>
-                <button style={buttonSecondary} onClick={() => setRecurrenceAction(null)} disabled={saving}>
+                <button style={buttonSecondary} onClick={() => setRecurrenceAction(null)}>
                   Cancel
                 </button>
               </>
@@ -1130,6 +1295,7 @@ export default function Home() {
                 <label style={labelStyle}>Title</label>
                 <input
                   style={inputStyle}
+                  autoFocus
                   value={formData.summary}
                   onChange={(e) => setFormData({ ...formData, summary: e.target.value })}
                 />
@@ -1363,8 +1529,11 @@ export default function Home() {
                   </>
                 )}
                 <div style={{ marginTop: 8 }}>
-                  <button style={buttonPrimary} onClick={handleSave} disabled={saving}>
-                    {saving ? 'Saving...' : 'Save'}
+                  {saveError && (
+                    <div style={{ color: '#ff8a8a', fontSize: 12, marginBottom: 8 }}>{saveError}</div>
+                  )}
+                  <button style={buttonPrimary} onClick={handleSave}>
+                    Save
                   </button>
                   <button
                     style={buttonSecondary}
@@ -1444,15 +1613,19 @@ export default function Home() {
                     )}
                     {selectedEvent.source === 'Google' && (
                       <>
-                        <button style={buttonPrimary} onClick={() => startEdit(selectedEvent)}>
+                        <button
+                          style={buttonPrimary}
+                          onClick={() => startEdit(selectedEvent)}
+                          disabled={selectedEvent.pending}
+                        >
                           Edit
                         </button>
                         <button
                           style={buttonDanger}
                           onClick={() => startDelete(selectedEvent)}
-                          disabled={saving}
+                          disabled={selectedEvent.pending}
                         >
-                          {saving ? 'Deleting...' : 'Delete'}
+                          {selectedEvent.pending ? 'Syncing...' : 'Delete'}
                         </button>
                       </>
                     )}
