@@ -38,13 +38,14 @@ async function getFreshAccessToken() {
 }
 
 // PATCH leaves out-of-body fields alone, so clearing the color has to be explicit.
+// Use '' rather than null: Google rejects null ("Required") on an event with no color.
 function colorPatchFor(customColor: unknown) {
   return {
     private: {
       customColor:
         typeof customColor === 'string' && customColor.trim().length > 0
           ? customColor.trim()
-          : null,
+          : '',
     },
   };
 }
