@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { NextResponse } from "next/server";
 import { RRule } from "rrule";
 import { resolveTimeZone } from "@/lib/windows-timezones";
@@ -424,6 +426,54 @@ function parseEvents(raw: string): CalendarEvent[] {
   return expandedEvents;
 }
 
+/**
+ * Last successful Outlook response, kept on local disk (gitignored, like .tokens.json) so the
+ * calendar still shows Outlook events when the feed is unreachable. Same local-disk caveat as
+ * .tokens.json: this won't persist on hosting without a writable disk.
+ */
+const CACHE_PATH = path.join(process.cwd(), ".outlook-cache.json");
+
+type OutlookPayload = {
+  status: string;
+  count: number;
+  syncedAt: string;
+  warnings: string[];
+  cleanedEvents: unknown[];
+};
+
+function writeCache(body: OutlookPayload) {
+  try {
+    // Write to a temp file then rename so a crash mid-write can't leave a corrupt cache.
+    const tmp = `${CACHE_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(body));
+    fs.renameSync(tmp, CACHE_PATH);
+  } catch (err) {
+    console.error("[Outlook API] could not write cache:", err);
+  }
+}
+
+/**
+ * Serve the cached payload (with its original `syncedAt`, so the UI's "synced X ago" stays
+ * honest) plus a warning saying why it is stale. Returns null when there is no usable cache,
+ * so the caller falls back to the normal error response.
+ */
+function staleResponse(reason: string) {
+  try {
+    const cached = JSON.parse(fs.readFileSync(CACHE_PATH, "utf-8")) as OutlookPayload;
+    if (cached?.status !== "success" || !Array.isArray(cached.cleanedEvents)) return null;
+    return NextResponse.json({
+      ...cached,
+      stale: true,
+      warnings: [
+        `${reason} - showing Outlook events saved from the last successful sync.`,
+        ...(Array.isArray(cached.warnings) ? cached.warnings : []),
+      ],
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function GET() {
   const url = process.env.OUTLOOK_ICS_URL;
 
@@ -431,15 +481,46 @@ export async function GET() {
     return NextResponse.json({ error: "Missing OUTLOOK_ICS_URL in .env.local" }, { status: 500 });
   }
 
-  const res = await fetch(url, { cache: "no-store" });
+  let res: Response | undefined;
+  // 2 attempts x 8s keeps the worst case (~16s) short enough that the UI isn't stuck on
+  // "Loading events..." for a minute when Microsoft is unreachable.
+  for (let attempt = 0; attempt < 2 && !res; attempt++) {
+    try {
+      res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    } catch (err) {
+      console.error(`[Outlook API] fetch attempt ${attempt + 1} failed:`, err);
+    }
+  }
+  if (!res) {
+    return (
+      staleResponse("Could not reach the Outlook feed (network)") ??
+      NextResponse.json({ error: "Could not reach Outlook feed (network)" }, { status: 504 })
+    );
+  }
   if (!res.ok) {
-    return NextResponse.json(
-      { error: "Failed to fetch ICS feed", status: res.status },
-      { status: 502 }
+    return (
+      staleResponse(`The Outlook feed returned HTTP ${res.status}`) ??
+      NextResponse.json({ error: "Failed to fetch ICS feed", status: res.status }, { status: 502 })
     );
   }
 
-  const raw = await res.text();
+  let raw: string;
+  try {
+    raw = await res.text();
+  } catch (err) {
+    console.error("[Outlook API] reading feed body failed:", err);
+    return (
+      staleResponse("The Outlook feed download was interrupted") ??
+      NextResponse.json({ error: "Could not reach Outlook feed (network)" }, { status: 504 })
+    );
+  }
+  // A 200 that isn't a calendar (captive portal, error page) must not replace a good cache.
+  if (!raw.includes("BEGIN:VCALENDAR")) {
+    return (
+      staleResponse("The Outlook feed did not return calendar data") ??
+      NextResponse.json({ error: "Outlook feed did not return calendar data" }, { status: 502 })
+    );
+  }
   unresolvedTzids.clear();
   const events = parseEvents(raw);
   const syncedAt = new Date().toISOString();
@@ -460,11 +541,13 @@ export async function GET() {
     description: e.description?.replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\\\/g, '\\') ?? null,
   }));
 
-  return NextResponse.json({
+  const body = {
     status: "success",
     count: events.length,
     syncedAt,
     warnings,
     cleanedEvents,
-  });
+  };
+  writeCache(body);
+  return NextResponse.json(body);
 }

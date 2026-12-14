@@ -37,6 +37,18 @@ async function getFreshAccessToken() {
   return tokens.access_token;
 }
 
+// PATCH leaves out-of-body fields alone, so clearing the color has to be explicit.
+function colorPatchFor(customColor: unknown) {
+  return {
+    private: {
+      customColor:
+        typeof customColor === 'string' && customColor.trim().length > 0
+          ? customColor.trim()
+          : null,
+    },
+  };
+}
+
 function extendedPropertiesFor(customColor: unknown) {
   return typeof customColor === 'string' && customColor.trim().length > 0
     ? { private: { customColor: customColor.trim() } }
@@ -163,10 +175,10 @@ async function updateAllInSeries(params: {
       },
       body: JSON.stringify({
         summary,
-        location: location || undefined,
+        location: location || '',
         start: { dateTime: adjustedStart, timeZone: zone },
         end: { dateTime: adjustedEnd, timeZone: zone },
-        extendedProperties: extendedPropertiesFor(customColor),
+        extendedProperties: colorPatchFor(customColor),
       }),
     }
   );
@@ -240,7 +252,8 @@ async function updateFollowingInSeries(params: {
   const newRecurrence = [continuationRRule];
 
   const createRes = await fetch(
-    'https://www.googleapis.com/calendar/v3/calendars/primary/events',
+    // Without these two parameters Google drops the meeting link and attachments.
+    'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&supportsAttachments=true',
     {
       method: 'POST',
       headers: {
@@ -259,6 +272,17 @@ async function updateFollowingInSeries(params: {
           timeZone: master.end?.timeZone || master.start?.timeZone || timeZone || 'Etc/UTC',
         },
         recurrence: newRecurrence,
+        description: master.description,
+        attendees: master.attendees,
+        reminders: master.reminders,
+        conferenceData: master.conferenceData,
+        attachments: master.attachments,
+        colorId: master.colorId,
+        visibility: master.visibility,
+        transparency: master.transparency,
+        guestsCanModify: master.guestsCanModify,
+        guestsCanInviteOthers: master.guestsCanInviteOthers,
+        guestsCanSeeOtherGuests: master.guestsCanSeeOtherGuests,
         extendedProperties: extendedPropertiesFor(customColor),
       }),
     }
@@ -342,17 +366,19 @@ export async function PUT(req: Request) {
   const calRes = await fetch(
     `https://www.googleapis.com/calendar/v3/calendars/primary/events/${id}`,
     {
-      method: 'PUT',
+      // PATCH, not PUT: PUT replaces the event and erases description, guests and reminders.
+      method: 'PATCH',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
         summary,
-        location: location || undefined,
-        start: { dateTime: toWallTimeString(start), timeZone: timeZone || 'Etc/UTC' },
-        end: { dateTime: toWallTimeString(end), timeZone: timeZone || 'Etc/UTC' },
-        extendedProperties: extendedPropertiesFor(customColor),
+        location: location || '',
+        // date: null lets an all-day event become a timed one.
+        start: { date: null, dateTime: toWallTimeString(start), timeZone: timeZone || 'Etc/UTC' },
+        end: { date: null, dateTime: toWallTimeString(end), timeZone: timeZone || 'Etc/UTC' },
+        extendedProperties: colorPatchFor(customColor),
       }),
     }
   );
